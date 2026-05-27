@@ -1,194 +1,361 @@
-# 📑 Bitwarden CLI Cleanup Script: Code Breakdown
+#!/usr/bin/env bash
+#
+# Bitwarden CLI 2026.4.0 Supply Chain Cleanup Script
+#
+# Purpose:
+#   Cleanup and investigation helper for systems that may have installed:
+#       @bitwarden/cli@2026.4.0
+#
+# This script:
+#   - Detects vulnerable Bitwarden CLI installs
+#   - Removes compromised versions
+#   - Clears npm cache
+#   - Temporarily disables npm lifecycle scripts
+#   - Performs basic IOC / persistence checks
+#   - Checks GitHub workflow indicators
+#   - Reviews shell startup files
+#   - Reviews SSH keys and environment variables safely
+#   - Optionally reinstalls safe version 2026.4.1
+#
+# IMPORTANT:
+#   This script DOES NOT guarantee the machine is fully safe afterward.
+#   You should still:
+#       - rotate credentials
+#       - replace SSH keys
+#       - audit GitHub Actions
+#       - inspect CI/CD systems
+#       - review cloud credentials
+#
+# Usage:
+#   chmod +x bw-cleanup.sh
+#   ./bw-cleanup.sh
+#
 
-This document provides a line-by-line explanation of the cleanup script used to mitigate a supply chain compromise in the `@bitwarden/cli` npm package.
-
----
-
-## 🛡️ Section 1: Script Header & Safety Configuration
-
-```bash
-#!/bin/bash
 set -euo pipefail
-```
-* **`#!/bin/bash`**: The "Shebang". It tells the system to execute this file using the Bash shell interpreter.
-* **`set -euo pipefail`**: This is a strict **safety mode** configuration:
-  * **`-e`**: Exit immediately if any command fails (returns a non-zero status).
-  * **`-u`**: Exit immediately if the script tries to use an uninitialised/blank variable.
-  * **`-o pipefail`**: If a pipeline of commands fails (e.g., `command1 | command2`), the whole script stops.
-
----
-
-## 📟 Section 2: Banner & Variables
-
-```bash
-echo "========================================="
-echo " Bitwarden CLI Supply Chain Cleanup"
-echo "========================================="
-echo ""
 
 SAFE_VERSION="2026.4.1"
-```
-* **`echo ...`**: Prints decorative banner text to the terminal to show what the script is doing.
-* **`SAFE_VERSION="2026.4.1"`**: Declares a variable holding the known untainted version string of the software.
+BAD_VERSION="2026.4.0"
 
----
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+NC='\033[0m'
 
-## 🔍 Section 3: Dependency Verification
+header() {
+    echo ""
+    echo -e "${BLUE}====================================================${NC}"
+    echo -e "${BLUE}$1${NC}"
+    echo -e "${BLUE}====================================================${NC}"
+    echo ""
+}
 
-```bash
+ok() {
+    echo -e "${GREEN}[OK]${NC} $1"
+}
+
+warn() {
+    echo -e "${YELLOW}[WARNING]${NC} $1"
+}
+
+err() {
+    echo -e "${RED}[ERROR]${NC} $1"
+}
+
+# --------------------------------------------------------
+# STEP 1 - Verify npm exists
+# --------------------------------------------------------
+
+header "STEP 1 - Verifying npm"
+
 if ! command -v npm >/dev/null 2>&1; then
-    echo "[ERROR] npm is not installed."
+    err "npm is not installed."
     exit 1
 fi
 
-echo "[INFO] npm detected:"
+echo "npm version:"
 npm --version
-echo ""
-```
-* **`if ! command -v npm`**: Checks if the `npm` (Node Package Manager) command exists on the machine. 
-* **`>/dev/null 2>&1`**: Mutes the command. It hides normal output (`>/dev/null`) and error output (`2>&1`) so it doesn't clutter your screen.
-* **`exit 1`**: If `npm` is missing, the script halts immediately with an error status (`1`).
-* **`npm --version`**: Prints the user's active npm version for logging purposes.
 
----
+ok "npm detected."
 
-## 🔍 Section 4: Version Detection
+# --------------------------------------------------------
+# STEP 2 - Detect Bitwarden CLI
+# --------------------------------------------------------
 
-```bash
-echo "[INFO] Checking installed Bitwarden CLI versions..."
-npm list -g @bitwarden/cli || true
-echo ""
+header "STEP 2 - Detecting Bitwarden CLI"
+
+BW_VERSION="not-installed"
 
 if command -v bw >/dev/null 2>&1; then
-    echo "[INFO] Current bw version:"
-    bw --version || true
-    echo ""
+    BW_VERSION=$(bw --version 2>/dev/null || echo "unknown")
+    echo "Detected bw version: $BW_VERSION"
+else
+    echo "Bitwarden CLI executable not found."
 fi
-```
-* **`npm list -g @bitwarden/cli`**: Checks if the package is installed globally on the computer.
-* **`|| true`**: A safety trick. If `npm list` returns a "not found" error, `|| true` forces the line to report success. This prevents the strict `set -e` safety rule from killing the script prematurely.
-* **`if command -v bw`**: Checks if the Bitwarden CLI executable shortcut (`bw`) is actively registered in your system `$PATH`.
-* **`bw --version`**: Prints the currently active version of Bitwarden CLI.
 
----
+echo ""
+echo "Global npm package listing:"
+npm list -g @bitwarden/cli --depth=0 2>/dev/null || true
 
-## 🗑️ Section 5: Uninstallation & Cache Reset
+if echo "$BW_VERSION" | grep -q "$BAD_VERSION"; then
+    warn "Compromised version detected!"
+else
+    ok "Compromised version not detected globally."
+fi
 
-```bash
-echo "[STEP] Removing Bitwarden CLI..."
+# --------------------------------------------------------
+# STEP 3 - Uninstall compromised package
+# --------------------------------------------------------
+
+header "STEP 3 - Removing Bitwarden CLI"
+
+echo "Removing global installation..."
 npm uninstall -g @bitwarden/cli || true
-echo ""
 
-echo "[STEP] Clearing npm cache..."
+echo ""
+echo "Removing local installation if present..."
+npm uninstall @bitwarden/cli || true
+
+ok "Uninstall complete."
+
+# --------------------------------------------------------
+# STEP 4 - Clear npm cache
+# --------------------------------------------------------
+
+header "STEP 4 - Clearing npm Cache"
+
 npm cache clean --force
-npm cache verify
-echo ""
-```
-* **`npm uninstall -g ...`**: Deletes the potentially malicious global Bitwarden installation.
-* **`npm cache clean --force`**: Erases the local Node download cache. This ensures the computer does not accidentally reinstall a compromised version hidden in its temporary files.
-* **`npm cache verify`**: Forces Node to check the integrity of whatever remains in the cache directory.
+npm cache verify || true
 
----
+ok "npm cache cleaned."
 
-## 🔒 Section 6: Disabling Setup Scripts
+# --------------------------------------------------------
+# STEP 5 - Disable npm install scripts
+# --------------------------------------------------------
 
-```bash
-echo "[STEP] Disabling npm install scripts..."
+header "STEP 5 - Disabling npm Lifecycle Scripts"
+
 npm config set ignore-scripts true
 
-echo "[INFO] ignore-scripts status:"
-npm config get ignore-scripts
-echo ""
-```
-* **`npm config set ignore-scripts true`**: A critical security step. It stops npm from running hidden, automated setup scripts bundled inside packages. Malicious supply chain hacks often hide malware execution inside these background scripts.
+IGNORE_STATUS=$(npm config get ignore-scripts)
 
----
+echo "ignore-scripts status: $IGNORE_STATUS"
 
-## 📥 Section 7: Installing & Verifying the Safe Version
+ok "npm lifecycle scripts disabled."
 
-```bash
-echo "[STEP] Installing safe Bitwarden CLI version \${SAFE_VERSION}..."
-npm install -g @bitwarden/cli@\${SAFE_VERSION}
-echo ""
+# --------------------------------------------------------
+# STEP 6 - IOC & Persistence Checks
+# --------------------------------------------------------
 
-echo "[STEP] Verifying installation..."
-if command -v bw >/dev/null 2>&1; then
-    INSTALLED_VERSION=\$(bw --version || echo "unknown")
-    echo "[INFO] Installed version: \${INSTALLED_VERSION}"
+header "STEP 6 - IOC / Persistence Checks"
 
-    if [[ "\({INSTALLED_VERSION}" == "\){SAFE_VERSION}" ]]; then
-        echo "[SUCCESS] Safe Bitwarden CLI installed."
-    else
-        echo "[WARNING] Installed version does not match expected safe version."
-    fi
-else
-    echo "[ERROR] bw command not found after install."
-fi
-```
-* **`npm install -g @bitwarden/cli@${SAFE_VERSION}`**: Installs the explicitly defined safe version (`2026.4.1`) from the secure package registry.
-* **`INSTALLED_VERSION=$(bw --version ...)`**: Runs the new software version command and stores the output word into a variable.
-* **`if [[ "${INSTALLED_VERSION}" == "${SAFE_VERSION}" ]]`**: A conditional check comparing the installed version against our target string to guarantee the fix worked.
+echo "Searching shell startup files for suspicious entries..."
 
----
-
-## 🔓 Section 8: Restoring System Settings
-
-```bash
-echo "[STEP] Re-enabling npm install scripts..."
-npm config delete ignore-scripts
-
-echo "[INFO] ignore-scripts reset:"
-npm config get ignore-scripts || true
-echo ""
-```
-* **`npm config delete ignore-scripts`**: Removes the block on installer scripts so that your future, legitimate software installs can run their normal configurations properly.
-
----
-
-## 🕵️‍♂️ Section 9: Forensic & Persistence Detection
-
-```bash
 FILES=(
-    "\$HOME/.zshrc"
-    "\$HOME/.bashrc"
-    "\$HOME/.bash_profile"
-    "\$HOME/.profile"
+    "$HOME/.bashrc"
+    "$HOME/.zshrc"
+    "$HOME/.profile"
+    "$HOME/.bash_profile"
 )
 
-for file in "\${FILES[@]}"; do
-    if [[ -f "\$file" ]]; then
-        echo "----- \${file} -----"
-        tail -20 "\$file" || true
+for file in "${FILES[@]}"; do
+    if [[ -f "$file" ]]; then
         echo ""
+        echo "----- $file -----"
+
+        grep -nEi \
+            "curl|wget|base64|nc |ncat|bash -c|eval|audit\.checkmarx|openssl enc|github.*token" \
+            "$file" || true
     fi
 done
-```
-* **`FILES=(...)`**: Creates a search array list of common user configuration profiles.
-* **`for file in "${FILES[@]}"`**: A loop that processes each profile file one by one.
-* **`if [[ -f "$file" ]]`**: Verifies if that specific file actually exists on this system.
-* **`tail -20 "$file"`**: Prints the **last 20 lines** of the profile configuration. Hackers often append hidden "backdoors" (like bad `$PATH` additions or malicious startup scripts) to the absolute bottom of these files.
 
-```bash
-echo "[INFO] LaunchAgents:"
-ls -la "\$HOME/Library/LaunchAgents" 2>/dev/null || true
+echo ""
+echo "Checking shell history for suspicious commands..."
+
+grep -Ei \
+    "audit\.checkmarx|curl|wget|github.*token|npm token|base64" \
+    "$HOME/.bash_history" \
+    "$HOME/.zsh_history" \
+    2>/dev/null || true
+
+echo ""
+echo "Checking for suspicious GitHub Actions workflows..."
+
+grep -R -Ei \
+    "curl|wget|bash -c|powershell|Invoke-WebRequest|base64" \
+    .github/workflows/ \
+    2>/dev/null || true
+
+echo ""
+echo "Recent workflow git history..."
+
+git log --since="14 days ago" -- .github/workflows/ 2>/dev/null || true
+
+echo ""
+echo "Searching for known IOC strings..."
+
+grep -R "audit.checkmarx" "$HOME" 2>/dev/null || true
+grep -R "Shai-Hulud" "$HOME" 2>/dev/null || true
+
+echo ""
+echo "Checking LaunchAgents (macOS)..."
+
+ls -la "$HOME/Library/LaunchAgents" 2>/dev/null || true
+
+echo ""
+echo "Checking cron jobs..."
+
+crontab -l 2>/dev/null || true
+
+echo ""
+echo "Checking user systemd services..."
+
+systemctl --user list-units 2>/dev/null || true
+
+echo ""
+echo "Checking SSH directory..."
+
+ls -la "$HOME/.ssh" 2>/dev/null || true
+
+echo ""
+echo "Environment variables containing sensitive names (names only)..."
+
+env | cut -d= -f1 | grep -Ei \
+    "token|secret|key|aws|azure|gcp|npm|github|openai|claude|cursor" \
+    || true
+
+echo ""
+echo "Checking GitHub CLI authentication..."
+
+if command -v gh >/dev/null 2>&1; then
+    gh auth status || true
+else
+    echo "GitHub CLI not installed."
+fi
+
+echo ""
+echo "Checking npm tokens..."
+
+npm token list 2>/dev/null || true
+
+warn "Review all output carefully for suspicious activity."
+
+# --------------------------------------------------------
+# STEP 7 - Optional reinstall
+# --------------------------------------------------------
+
+header "STEP 7 - Optional Safe Reinstall"
+
+echo "Recommended:"
+echo "  1. Rotate credentials FIRST"
+echo "  2. Review GitHub workflows"
+echo "  3. Review CI/CD systems"
 echo ""
 
-echo "[INFO] Existing SSH keys:"
-ls -la "\$HOME/.ssh" 2>/dev/null || true
-echo ""
-```
-* **`ls -la ... LaunchAgents`**: Lists macOS system startup processes. Supply chain malware often copies background tasks here to keep running even after you reboot.
-* **`ls -la ... .ssh`**: Prints a directory list of authorization keys to see if the malware secretly sneaked an unauthorized backdoor login key into your folder.
+read -r -p "Install safe Bitwarden CLI version ${SAFE_VERSION} now? (y/N): " REINSTALL
 
----
+if [[ "$REINSTALL" =~ ^[Yy]$ ]]; then
 
-## 🚨 Section 10: Security Reminders
+    echo ""
+    echo "Installing safe version..."
 
-```bash
-echo "========================================="
-echo " IMPORTANT FOLLOW-UP ACTIONS"
-echo "========================================="
-...
-echo "[DONE]"
-```
-* Prints hardcoded URLs and clean list action items advising you to change password access keys, review active server histories, and rotate cloud credentials on platforms like GitHub and npm, just in case the malware managed to steal secrets before it was erased.
+    npm install -g @bitwarden/cli@"$SAFE_VERSION"
+
+    echo ""
+    echo "Verifying installation..."
+
+    if command -v bw >/dev/null 2>&1; then
+
+        INSTALLED_VERSION=$(bw --version 2>/dev/null || echo "unknown")
+
+        echo "Installed version: $INSTALLED_VERSION"
+
+        if [[ "$INSTALLED_VERSION" == "$SAFE_VERSION" ]]; then
+            ok "Safe version installed successfully."
+        else
+            warn "Installed version does not match expected safe version."
+        fi
+    else
+        err "bw command not found after installation."
+    fi
+
+else
+    warn "Skipping reinstall."
+fi
+
+# --------------------------------------------------------
+# STEP 8 - Restore npm settings
+# --------------------------------------------------------
+
+header "STEP 8 - Restoring npm Configuration"
+
+npm config delete ignore-scripts || true
+
+echo "ignore-scripts current value:"
+npm config get ignore-scripts || true
+
+ok "npm lifecycle scripts restored."
+
+# --------------------------------------------------------
+# FINAL REMINDERS
+# --------------------------------------------------------
+
+header "IMPORTANT MANUAL FOLLOW-UP ACTIONS"
+
+cat <<'EOF'
+
+ROTATE THESE IMMEDIATELY IF THE MALICIOUS PACKAGE EXECUTED:
+
+  - GitHub Personal Access Tokens
+  - npm tokens
+  - SSH keys
+  - AWS credentials
+  - Azure credentials
+  - GCP credentials
+  - CI/CD secrets
+  - .env secrets
+  - API keys
+  - Bitwarden session tokens
+
+REVIEW:
+
+  - GitHub Actions workflows
+  - Repository deploy keys
+  - GitHub audit logs
+  - npm publish history
+  - Unknown commits
+  - Unknown repositories
+  - Unexpected automation users
+  - Cloud IAM activity
+
+GITHUB SECURITY PAGES:
+
+  https://github.com/settings/tokens
+  https://github.com/settings/security-log
+
+ORGANIZATION AUDIT LOGS:
+
+  https://github.com/organizations/YOURORG/settings/audit-log
+
+IMPORTANT:
+
+This script removes known malicious artifacts and performs
+basic IOC checks, but it CANNOT guarantee the system is safe.
+
+If this machine had:
+  - production access
+  - CI/CD access
+  - npm publish rights
+  - GitHub org admin access
+  - cloud infrastructure credentials
+
+you should strongly consider:
+  - full credential rotation
+  - SSH key replacement
+  - GitHub Actions review
+  - CI/CD audit
+  - possibly rebuilding the workstation
+
+EOF
+
+ok "Cleanup script completed."
